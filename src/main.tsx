@@ -30,6 +30,12 @@ type Display = {
 };
 type Me = { id: number; username: string; role: string };
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function api(path: string, method = "GET", body?: unknown) {
   const response = await fetch("/api" + path, {
     method,
@@ -43,8 +49,9 @@ async function api(path: string, method = "GET", body?: unknown) {
     } catch {
       payload = {};
     }
-    throw new Error(
+    throw new ApiError(
       payload.message || "Yêu cầu thất bại (" + response.status + ")",
+      response.status,
     );
   }
   return response.status === 200 &&
@@ -78,6 +85,18 @@ function App() {
   const [serverReachable, setServerReachable] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [powerPending, setPowerPending] = useState(false);
+  const [resetUserId, setResetUserId] = useState<number | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [userPending, setUserPending] = useState(false);
+
+  function expireSession() {
+    setMe(null);
+    setDisplays([]);
+    setUsers([]);
+    setResetUserId(null);
+    setResetPassword("");
+    setError("Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.");
+  }
 
   async function load(user: Me) {
     const nextDisplays = await api("/displays");
@@ -106,8 +125,9 @@ function App() {
             setServerReachable(true);
           }
         })
-        .catch(() => {
-          if (active) setServerReachable(false);
+        .catch((e) => {
+          if (active && e instanceof ApiError && e.status === 401) expireSession();
+          else if (active) setServerReachable(false);
         });
     }, 5000);
     return () => {
@@ -123,7 +143,8 @@ function App() {
       await fn();
       if (success) setNotice(success);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (me && e instanceof ApiError && e.status === 401) expireSession();
+      else setError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -967,7 +988,8 @@ function App() {
                 <h2>Danh sách tài khoản</h2>
                 <div className="user-rows">
                   {users.map((user) => (
-                    <div className="user-row" key={user.ID}>
+                    <div className="user-entry" key={user.ID}>
+                    <div className="user-row">
                       <div className="user-avatar">
                         {user.USERNAME.slice(0, 1).toUpperCase()}
                       </div>
@@ -986,6 +1008,36 @@ function App() {
                         }{" "}
                         bảng
                       </span>
+                      {user.ROLE === "USER" && <div className="user-actions">
+                        <button type="button" className="secondary" disabled={userPending} onClick={() => {
+                          setResetUserId(resetUserId === user.ID ? null : user.ID);
+                          setResetPassword("");
+                        }}>{resetUserId === user.ID ? "Đóng" : "Đặt lại mật khẩu"}</button>
+                        <button type="button" className="user-delete" disabled={userPending} onClick={() => {
+                          if (!window.confirm('Xóa tài khoản "' + user.USERNAME + '"? Các bảng được giao sẽ chuyển về chưa gán.')) return;
+                          setUserPending(true);
+                          void run(async () => {
+                            await api("/users/" + user.ID, "DELETE");
+                            setResetUserId(null);
+                            setResetPassword("");
+                            await load(me);
+                          }, "Đã xóa tài khoản và gỡ quyền quản lý bảng.").finally(() => setUserPending(false));
+                        }}>Xóa</button>
+                      </div>}
+                    </div>
+                    {user.ROLE === "USER" && resetUserId === user.ID && <form className="reset-password-form" onSubmit={(e) => {
+                      e.preventDefault();
+                      setUserPending(true);
+                      void run(async () => {
+                        await api("/users/" + user.ID + "/password", "PUT", { password: resetPassword });
+                        setResetPassword("");
+                        setResetUserId(null);
+                      }, "Đã đặt lại mật khẩu. Người dùng cần đăng nhập lại.").finally(() => setUserPending(false));
+                    }}>
+                      <label>Mật khẩu mới cho {user.USERNAME}<input type="password" autoComplete="new-password" required minLength={6} value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} placeholder="Tối thiểu 6 ký tự" /></label>
+                      <span className="sub">Các phiên đăng nhập hiện tại của tài khoản sẽ hết hiệu lực.</span>
+                      <button disabled={userPending}>{userPending ? "Đang lưu…" : "Lưu mật khẩu mới"}</button>
+                    </form>}
                     </div>
                   ))}
                 </div>
